@@ -12,7 +12,7 @@ It renders Dafny's per-line verification status in the sign column:
 | Muted `?` | Skipped |
 | Pulsing `┃` | Connector, colored like the preceding status |
 
-The connector fills the sign column between status changes, giving a compact view of which verification result applies to each block of code.
+The connector fills the sign column between status changes, giving a compact view of which verification result applies to each block of code. When a `statuscolumn` is set (as in LazyVim), the connector also continues down the rows of soft-wrapped lines.
 
 ## Requirements
 

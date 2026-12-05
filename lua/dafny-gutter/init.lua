@@ -5,6 +5,10 @@ local animation_timer
 local animation_phase = 0
 local animation_elapsed = 0
 local animated_buffers = {}
+-- Per buffer: line number -> connector highlight for that line's wrapped screen rows.
+local wrapped_rows = {}
+local base_statuscolumn
+local statuscolumn_wrapper = "%!v:lua.require'dafny-gutter'.statuscolumn()"
 
 local tau = 2 * math.pi
 local fallback_colors = {
@@ -209,6 +213,7 @@ local function render(result)
 	end
 
 	local previous_kind
+	local marked_kinds = {}
 	local connector_count = 0
 	local has_blinking_error = false
 	local max_line = vim.api.nvim_buf_line_count(bufnr)
@@ -251,8 +256,19 @@ local function render(result)
 					or marker_highlight(kind, style.highlight),
 				priority = 20,
 			})
+			marked_kinds[index] = previous_kind
 		end
 	end
+
+	-- Signs only occupy a line's first screen row, so a wrapped line would leave a gap
+	-- in the bar. Remember how to fill those rows when the bar continues below.
+	local rows = {}
+	for index, kind in pairs(marked_kinds) do
+		if marked_kinds[index + 1] then
+			rows[index] = connector_highlight(kind, index)
+		end
+	end
+	wrapped_rows[bufnr] = rows
 
 	animated_buffers[bufnr] = (connector_count > 0 or has_blinking_error) and true or nil
 	sync_animation()
@@ -263,7 +279,41 @@ function M.clear(bufnr)
 	local resolved_bufnr = bufnr == 0 and vim.api.nvim_get_current_buf() or bufnr
 	vim.api.nvim_buf_clear_namespace(bufnr, namespace, 0, -1)
 	animated_buffers[resolved_bufnr] = nil
+	wrapped_rows[resolved_bufnr] = nil
 	sync_animation()
+end
+
+-- Renders the original 'statuscolumn', adding the connector on wrapped rows the
+-- original leaves blank, so the bar stays unbroken across soft-wrapped lines.
+function M.statuscolumn()
+	local base = base_statuscolumn or ""
+	local output = base:sub(1, 2) == "%!" and vim.fn.eval(base:sub(3)) or base
+	if vim.v.virtnum <= 0 then
+		return output
+	end
+
+	local win = vim.g.statusline_winid
+	local rows = wrapped_rows[vim.api.nvim_win_get_buf(win)]
+	local highlight = rows and rows[vim.v.lnum]
+	if not highlight then
+		return output
+	end
+
+	local visible = vim.api.nvim_eval_statusline(output, { winid = win, use_statuscol_lnum = vim.v.lnum }).str
+	if visible:find("%S") then
+		return output
+	end
+	return ("%%#%s#%s%%*"):format(highlight, options.symbols.connector) .. output
+end
+
+local function wrap_statuscolumn()
+	local current = vim.o.statuscolumn
+	-- Without a 'statuscolumn' there is nothing to extend; Neovim draws signs itself.
+	if current == "" or current == statuscolumn_wrapper then
+		return
+	end
+	base_statuscolumn = current
+	vim.o.statuscolumn = statuscolumn_wrapper
 end
 
 function M.enable()
@@ -317,9 +367,18 @@ function M.setup(user_options)
 		group = group,
 		callback = function(event)
 			animated_buffers[event.buf] = nil
+			wrapped_rows[event.buf] = nil
 			sync_animation()
 		end,
 	})
+
+	-- Distributions such as LazyVim set 'statuscolumn' during startup, so wrap it once
+	-- startup is done.
+	if vim.v.vim_did_enter == 1 then
+		wrap_statuscolumn()
+	else
+		vim.api.nvim_create_autocmd("VimEnter", { group = group, once = true, callback = wrap_statuscolumn })
+	end
 end
 
 return M
